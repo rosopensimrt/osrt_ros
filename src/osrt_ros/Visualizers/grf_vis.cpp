@@ -20,7 +20,7 @@ void Visualizers::GrfVis::after_vis()
 {
 	ROS_INFO("grf after_vis called!!");
 	bool modelOk = true;
-	rightGRFDecorator = new OpenSimRT::ForceDecorator(SimTK::Blue, 0.001, 3);
+	rightGRFDecorator = new OpenSimRT::ForceDecorator(SimTK::Blue, 0.002, 50);
 	nh.param<std::string>("grf_right_point", right_body_name, "");
 	if (!right_body_name.empty())
 	{
@@ -35,7 +35,7 @@ void Visualizers::GrfVis::after_vis()
 	}
 	
 
-	leftGRFDecorator = new OpenSimRT::ForceDecorator(SimTK::Red, 0.001, 3);
+	leftGRFDecorator = new OpenSimRT::ForceDecorator(SimTK::Red, 0.002, 50);
 	nh.param<std::string>("grf_left_point", left_body_name, "");
 	if (!left_body_name.empty())
 	{

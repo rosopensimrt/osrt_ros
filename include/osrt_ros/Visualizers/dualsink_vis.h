@@ -16,7 +16,7 @@ namespace Visualizers
 	class DualSinkVis:public Visualizers::VisualizerCommon
 	{
 		public:
-			DualSinkVis(): seq(sub_multi, std::make_shared<ros::Duration>(0.5), ros::Duration(0.01), 1000) {}
+			DualSinkVis(): seq(sub_multi, std::make_shared<ros::Duration>(0.25), ros::Duration(0.01), 1000) {}
 			virtual ~DualSinkVis() {}
 			message_filters::Subscriber<opensimrt_msgs::MultiMessage> sub_multi;
 			message_filters::ChangeableTimeSequencer<opensimrt_msgs::MultiMessage> seq;
