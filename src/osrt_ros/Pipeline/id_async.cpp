@@ -23,6 +23,35 @@ const std::string magenta("\033[0;35m");
 const std::string blue("\033[0;34m");
 const std::string reset("\033[0m");
 
+// ---------------------------------------------------------------------------
+// SYNC FIX (proposed, 2026-11-10)
+// The filtered IK message carries two times:
+//   header.stamp : publish time of the newest IK frame
+//   time         : time the (filtered) joint angles actually belong to,
+//                  i.e. header.stamp minus the IK filter lag (14 IK frames).
+// ID runs on the angles at `time`, so the GRF and the CoP (TF lookup) must be
+// taken at `time` as well, not at header.stamp. Using header.stamp only worked
+// when side_delay happened to equal the filter lag (IK at ~100 Hz).
+// Parameter ~grf_at_ik_data_time (default true) switches back to the old
+// behaviour without recompiling, e.g. for A/B comparison.
+// ---------------------------------------------------------------------------
+static bool grf_at_ik_data_time = true;
+
+static ros::Time grf_lookup_time(const ros::Time& header_stamp, double ik_data_time)
+{
+	if (!grf_at_ik_data_time || ik_data_time <= 0)
+		return header_stamp;
+	double lag = header_stamp.toSec() - ik_data_time;
+	if (lag < 0 || lag > 5.0)
+	{
+		// not on the same clock (e.g. relative times from file playback): keep old behaviour
+		ROS_WARN_STREAM_ONCE("IK data time and header stamp differ by " << lag << " s. Using header stamp for GRF lookup.");
+		return header_stamp;
+	}
+	ROS_INFO_STREAM_THROTTLE(5, "GRF looked up at IK data time. IK filter lag: " << lag*1000 << " ms");
+	return ros::Time(ik_data_time);
+}
+
 Pipeline::WrenchSubscriber::WrenchSubscriber(std::string wrench_name_prefix_, std::string calcn_frame_):
 	tfListener(tfBuffer), calcn_frame(calcn_frame_), wrench_name_prefix(wrench_name_prefix_)
 {
@@ -404,6 +433,9 @@ void Pipeline::IdAsync::onInit() {
 	//TODO: this is technically wrong. if I am subscribing to the version with CommonTimed version, then I definetely want the second label as well, but it will fail if I am not subscribing to this, so this flag needs to be set only in that case
 	//get_second_label = false;
 	Pipeline::IdCommon::onInit();
+	// SYNC FIX: choose which IK time is used to fetch GRF and CoP (see top of file)
+	nh.param<bool>("grf_at_ik_data_time", grf_at_ik_data_time, true);
+	ROS_INFO_STREAM("grf_at_ik_data_time: " << (grf_at_ik_data_time ? "true (GRF at IK data time)" : "false (GRF at IK header stamp, old behaviour)"));
 	//////////////////////////////////////////////////////////////////
 	//////////////////////////////////////////////////////////////////
 	//////////////////////////////////////////////////////////////////
@@ -463,11 +495,13 @@ void Pipeline::IdAsync::callback0(const opensimrt_msgs::CommonTimedConstPtr& mes
 	ROS_DEBUG_STREAM("callback ik called");
 	auto newEvents1 = addEvent("id received ik ",message_ik);
 	ROS_DEBUG_STREAM("Received message. Running Id loop callback_real_wrenches"); 
-	double filtered_t;
+	double filtered_t = 0; // SYNC FIX: initialised; stays 0 while the ID-internal filter is not yet valid
 	addEvent("id: getting iks", newEvents1);
 	auto iks = Osb::parse_ik_message(message_ik, &filtered_t, ikfilter);
 	addEvent("id: getting real wrenches", newEvents1);
-	auto timestamp =message_ik->header.stamp;
+	// SYNC FIX: q is at filtered_t (output of the filter inside ID), so fetch GRF there too.
+	// Note: filtered_t comes from message_ik->time; on this (unfiltered) path that field must be on the Unix clock.
+	auto timestamp = iks.empty() ? message_ik->header.stamp : grf_lookup_time(message_ik->header.stamp, filtered_t);
 	//ros::Time timestamp =convert_time_stamp_to_the_past(message_ik->header.stamp);
 	auto grfs = Pipeline::IdAsync::get_wrench(timestamp);
 	ROS_DEBUG_STREAM("filtered_t" << filtered_t);
@@ -488,7 +522,8 @@ void Pipeline::IdAsync::callback_filtered(const opensimrt_msgs::PosVelAccTimedCo
 	addEvent("id: getting iks already filtered.", newEvents1);
 	auto iks = Osb::parse_ik_message(message_ik);
 	addEvent("id: getting real wrenches", newEvents1);
-	auto timestamp =message_ik->header.stamp;
+	// SYNC FIX: q belongs to message_ik->time, not to header.stamp (see top of file)
+	auto timestamp = grf_lookup_time(message_ik->header.stamp, message_ik->time);
 	//ros::Time timestamp =convert_time_stamp_to_the_past(message_ik->header.stamp);
 	auto grfs = Pipeline::IdAsync::get_wrench(timestamp);
 	addEvent("calling run function of id", newEvents1);
