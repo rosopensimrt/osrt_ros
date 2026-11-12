@@ -4,6 +4,7 @@
 
 #include <rviz/properties/string_property.h>
 #include <rviz/properties/float_property.h>
+#include <rviz/properties/bool_property.h>
 #include <rviz/default_plugin/robot_model_display.h>
 //#include <tinyxml2.h>
 //#include "osrt_rviz_plugin.moc"
@@ -24,6 +25,13 @@ namespace osrt_rviz
 	{
 		FileProperty* robot_description_property_;
 		DirectoryProperty* geometries_path_property_;
+		// Follow the model selected in rqt_acquisition (2026-11-12): if enabled, the model path is taken
+		// from a ROS parameter (default /rqt_acquisition/model_path) instead of the saved .rviz value,
+		// and the display reloads when that parameter changes.
+		rviz::BoolProperty* follow_param_property_;
+		rviz::StringProperty* model_param_property_;
+		QTimer* param_timer_;
+		std::string model_path_from_param();
 		public:
 		OsimModelDisplay();
 		~OsimModelDisplay() override;

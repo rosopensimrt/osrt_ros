@@ -5,6 +5,7 @@
 #include <rviz/robot/tf_link_updater.h>
 #include <rviz/robot/robot_link.h>
 #include <tinyxml2.h>
+#include <ros/param.h>
 
 
 namespace osrt_rviz {
@@ -16,6 +17,18 @@ namespace osrt_rviz {
 		delete rviz::RobotModelDisplay::robot_description_property_;
 		robot_description_property_ = new osrt_rviz::FileProperty("Osim model path", "/srv/host_data/fk.osim", "Path for the .osim model", this, SLOT(updateRobotDescription()), this);
 		geometries_path_property_ = new osrt_rviz::DirectoryProperty("Osim model geometries path", "/srv/data/geometry_v3.3", "Path for the .osim model geometry meshes", this, SLOT(updateRobotDescription()), this);
+		follow_param_property_ = new rviz::BoolProperty("Model from ROS param", true, "Use the model path in the ROS parameter below (the model selected in rqt_acquisition) instead of 'Osim model path'.", this, SLOT(updateRobotDescription()), this);
+		model_param_property_ = new rviz::StringProperty("Model path param", "/rqt_acquisition/model_path", "ROS parameter holding the .osim model path", this, SLOT(updateRobotDescription()), this);
+		// reload when the selected model changes while RViz is running (checked every 2 s, cheap)
+		param_timer_ = new QTimer(this);
+		QObject::connect(param_timer_, &QTimer::timeout, this, [this]() {
+			if (!isEnabled() || !follow_param_property_->getBool())
+				return;
+			std::string p = model_path_from_param();
+			if (!p.empty() && p != robot_description_property_->getStdString() && std::filesystem::exists(p))
+				load();
+		});
+		param_timer_->start(2000);
 		//connect(robot_description_property_, &FileProperty::changed, this, &OsimModelDisplay::load);
 		//robot_description_property_->setDescription("Path for .osim model");
 		//robot_description_property_->setString("/srv/host_data/fk.osim");
@@ -71,10 +84,34 @@ namespace osrt_rviz {
 	}
 
 
+	std::string OsimModelDisplay::model_path_from_param()
+	{
+		std::string p;
+		if (ros::param::get(model_param_property_->getStdString(), p))
+			return p;
+		return "";
+	}
+
 	void OsimModelDisplay::load()
 	{
 		clearStatuses();
 		context_->queueRender();
+
+		// Follow the model selected in rqt: copy the parameter value into the shown property
+		// (signals blocked so this does not trigger another load). Falls back to the property value.
+		if (follow_param_property_->getBool())
+		{
+			std::string p = model_path_from_param();
+			if (p.empty())
+				setStatus(rviz::StatusProperty::Warn, "Model param",
+						QString("Parameter [%1] not set, using 'Osim model path'.").arg(model_param_property_->getString()));
+			else if (p != robot_description_property_->getStdString())
+			{
+				robot_description_property_->blockSignals(true);
+				robot_description_property_->setString(QString::fromStdString(p));
+				robot_description_property_->blockSignals(false);
+			}
+		}
 
 		std::string file_path, content; //
 		try
