@@ -27,10 +27,53 @@ TfServer::TfServer (std::vector<std::string> tf_names, std::string tf_frame_pref
 	tf::TransformListener listener;
 	set_tfs(tf_names, tf_frame_prefix);
 
+	ros::NodeHandle pnh("~");
+	pnh.param<bool>("record_raw_imu", record_raw_imu, true);
+	if (record_raw_imu)
+		set_imu_subscribers(tf_names);
+	else
+		ROS_INFO("TFServer: record_raw_imu is false, raw acc/gyro columns stay -1.01");
+
 }
 
 TfServer::~TfServer(void)
 {
+	// stop the spinner thread before the subscribers and buffers it uses are destroyed
+	if (imu_spinner)
+		imu_spinner->stop();
+	for (auto& sub : imu_subs)
+		sub.shutdown();
+}
+
+void TfServer::set_imu_subscribers(const std::vector<std::string>& imu_names)
+{
+	ros::NodeHandle pnh("~");
+	std::string topic_template;
+	pnh.param<std::string>("imu_topic_template", topic_template, "/ximu_{name}/imu");
+
+	ros::NodeHandle n;
+	n.setCallbackQueue(&imu_queue);
+	for (size_t k = 0; k < imu_names.size() && k < tf_strs.size(); k++)
+	{
+		std::string topic = topic_template;
+		auto pos = topic.find("{name}");
+		if (pos != std::string::npos)
+			topic.replace(pos, 6, imu_names[k]);
+		const std::string tf_name = tf_strs[k]; // same order as set_tfs
+		imu_topic_of[tf_name] = topic;
+		boost::function<void(const sensor_msgs::ImuConstPtr&)> cb =
+			[this, tf_name](const sensor_msgs::ImuConstPtr& msg) { imuCallback(msg, tf_name); };
+		imu_subs.push_back(n.subscribe<sensor_msgs::Imu>(topic, 1, cb));
+		ROS_INFO_STREAM("TFServer: raw acc/gyro of " << tf_name << " from " << topic);
+	}
+	imu_spinner.reset(new ros::AsyncSpinner(1, &imu_queue));
+	imu_spinner->start();
+}
+
+void TfServer::imuCallback(const sensor_msgs::ImuConstPtr& msg, const std::string& tf_name)
+{
+	std::lock_guard<std::mutex> lock(imu_mutex);
+	last_imu[tf_name] = *msg;
 }
 
 void TfServer::set_tfs(std::vector<std::string> tf_names, std::string tf_frame_prefix)
@@ -120,9 +163,27 @@ std::vector<double> TfServer::readTransformIntoOpensim(std::string tf_name)
 	imu_data_vec.push_back(imu_q.x());
 	imu_data_vec.push_back(imu_q.y());
 	imu_data_vec.push_back(imu_q.z());
-	// now it is a bunch of zeros
-	// TODO: maybe read other data and place here? this will be a lot of rather useless work
+	// slots after the quaternion (see UIMUInputDriver::initializeLogger):
+	// 4-6 ax ay az, 7-9 gx gy gz, 10-12 mag, 13 barometer, 14-16 linAcc, 17 altitude.
+	// Unused slots (and acc/gyro before the first IMU message) stay -1.01.
 	imu_data_vec.insert(imu_data_vec.end(), 14, -1.010 );
+	if (record_raw_imu)
+	{
+		std::lock_guard<std::mutex> lock(imu_mutex);
+		auto it = last_imu.find(tf_name);
+		if (it != last_imu.end())
+		{
+			const auto& m = it->second; // sensor frame, m/s^2 and rad/s (ximu3_ros converts from g, deg/s)
+			imu_data_vec[4] = m.linear_acceleration.x;
+			imu_data_vec[5] = m.linear_acceleration.y;
+			imu_data_vec[6] = m.linear_acceleration.z;
+			imu_data_vec[7] = m.angular_velocity.x;
+			imu_data_vec[8] = m.angular_velocity.y;
+			imu_data_vec[9] = m.angular_velocity.z;
+		}
+		else
+			ROS_WARN_STREAM_THROTTLE(5, "TFServer: no raw IMU message yet on " << imu_topic_of[tf_name] << " (" << tf_name << ")");
+	}
 	//for( auto i:imu_data_vec)
 	//	ROS_INFO_STREAM("THIS THING" << i);
 	//ROS_INFO_STREAM("THIS THING:" << imu_data_vec.size());

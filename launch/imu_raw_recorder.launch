@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+<launch>
+	<!-- Full-rate rosbag of the raw x-IMU3 messages of each trial (added 2026-12-02), see scripts/imu_raw_recorder.py -->
+	<arg name="imu_topic_template"	default="/ximu_{name}/imu"/>
+	<node pkg="osrt_ros" type="imu_raw_recorder.py" name="imu_raw_recorder" output="screen">
+		<param name="imu_topic_template"	value="$(arg imu_topic_template)"/>
+	</node>
+</launch>
